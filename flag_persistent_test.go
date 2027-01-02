@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -342,6 +343,48 @@ func TestPersistentFlagChangesSource(t *testing.T) {
 	}
 }
 
+// configMapSource is a configSource for values that have a type.
+type configMapSource struct {
+	name    *string
+	configs map[string]map[string]any
+}
+
+func (s configMapSource) Lookup(key string) (any, bool) {
+	v, ok := s.configs[*s.name][key]
+	return v, ok
+}
+
+func (s configMapSource) String() string   { return "config " + *s.name }
+func (s configMapSource) GoString() string { return s.String() }
+
+// A number from the new config is decimal too, whatever the base of the flag is,
+// and a Go flag that named the config goes back before a sibling runs.
+func TestPersistentFlagChangesMapSource(t *testing.T) {
+	swapCommandLine(t)
+	config := flag.String("config", "dev", "")
+	src := configMapSource{config, map[string]map[string]any{
+		"dev":  {"number": 10, "list": []int{10, 11}},
+		"prod": {"number": 100, "list": []int{100, 101}},
+	}}
+	base2 := IntegerConfig{Base: 2}
+	cmd := &Command{
+		AllowExtFlags: true,
+		Flags: []Flag{
+			&IntFlag{Name: "number", Config: base2, Sources: NewValueSourceChain(NewMapValueSource("number", src))},
+			&IntSliceFlag{Name: "list", Config: base2, Sources: NewValueSourceChain(NewMapValueSource("list", src))},
+		},
+		Commands: []*Command{{Name: "one", Action: noop}, {Name: "two", Action: noop}},
+	}
+
+	mustRun(t, cmd, "one", "--config", "prod")
+	assert.Equal(t, 100, cmd.Int("number"))
+	assert.Equal(t, []int{100, 101}, cmd.IntSlice("list"))
+
+	mustRun(t, cmd, "two")
+	assert.Equal(t, 10, cmd.Int("number"))
+	assert.Equal(t, []int{10, 11}, cmd.IntSlice("list"))
+}
+
 // BoolConfig.Count doesn't keep the values of the config that was replaced.
 func TestPersistentFlagChangesSourceCount(t *testing.T) {
 	var config string
@@ -388,11 +431,13 @@ func TestPersistentFlagKeepsFixedSource(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(path, []byte("secret"), 0o600))
 
-	var got string
+	nested := NewValueSourceChain(File(path))
+	var got, gotNested string
 	mustRun(t, &Command{
 		Flags: []Flag{
 			&StringFlag{Name: "config"},
 			&StringFlag{Name: "token", Sources: NewValueSourceChain(EnvVar("APP_UNSET_TOKEN"), File(path))},
+			&StringFlag{Name: "nested", Sources: NewValueSourceChain(&nested)},
 		},
 		Commands: []*Command{{
 			Name: "sub",
@@ -400,13 +445,14 @@ func TestPersistentFlagKeepsFixedSource(t *testing.T) {
 				return os.Remove(path)
 			}}},
 			Action: func(_ context.Context, cmd *Command) error {
-				got = cmd.String("token")
+				got, gotNested = cmd.String("token"), cmd.String("nested")
 				return nil
 			},
 		}},
 	}, "sub", "--remove", "x", "--config", "prod")
 
 	assert.Equal(t, "secret", got)
+	assert.Equal(t, "secret", gotNested)
 }
 
 func TestPersistentFlagChangesSourceInCompletion(t *testing.T) {

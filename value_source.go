@@ -125,9 +125,11 @@ func (vsc *ValueSourceChain) LookupWithSource() (string, ValueSource, bool) {
 // or a File is always the same one.
 func (vsc *ValueSourceChain) canDependOnFlag() bool {
 	return slices.ContainsFunc(vsc.Chain, func(src ValueSource) bool {
-		switch src.(type) {
+		switch src := src.(type) {
 		case *envVarValueSource, *fileValueSource:
 			return false
+		case *ValueSourceChain:
+			return src.canDependOnFlag()
 		}
 		return true
 	})
